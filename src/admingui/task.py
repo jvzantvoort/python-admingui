@@ -1,5 +1,6 @@
 """Setting up a task: logging, Stop and uncaught exceptions; and die()."""
 
+import atexit
 import logging
 import sys
 
@@ -12,7 +13,8 @@ def setup(level=logging.DEBUG, name=None, handle_stop=True):
     The root logger gets admingui's handler, so loggers of the libraries the task uses
     write to the log too. The logger returned is named after the task ($ADMINGUI_TASK)
     unless a name is given. With handle_stop, SIGTERM raises Stopped in the main
-    thread. Uncaught exceptions are logged, fail the current stage, and warnings are
+    thread, and stages this process started and left RUNNING end FAILED when it exits
+    after a Stop. Uncaught exceptions are logged, fail the current stage, and warnings are
     logged.
     """
     logging.basicConfig(level=level, handlers=[log.handler()], force=True)
@@ -31,6 +33,8 @@ def setup(level=logging.DEBUG, name=None, handle_stop=True):
     sys.excepthook = excepthook
     if handle_stop:
         stop.install()
+        atexit.unregister(stages.fail_on_stop)  # once, also when setup runs again
+        atexit.register(stages.fail_on_stop)
     return logger
 
 
