@@ -16,7 +16,9 @@ sys.path.insert(0, SRC)
 
 import admingui as ag  # noqa: E402
 from admingui import log as aglog_module  # noqa: E402
+from admingui import stages as stages_module  # noqa: E402
 from admingui import status as status_module  # noqa: E402
+from admingui import stop as stop_module  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -39,6 +41,7 @@ class Base(unittest.TestCase):
         status_module._default = None
         self.addCleanup(setattr, status_module, "_default", None)
         self.addCleanup(signal.signal, signal.SIGTERM, signal.SIG_DFL)
+        self.addCleanup(stop_module.reset)
         self.addCleanup(setattr, sys, "excepthook", sys.__excepthook__)
         self.addCleanup(logging.basicConfig, handlers=[logging.NullHandler()], force=True)
         self.log = ag.setup()
@@ -229,6 +232,45 @@ class StageTest(Base):
         st = self.stages()["one"]
         self.assertEqual((st["state"], st.get("message")), ("FAILED", "stopped"))
         self.assertIn("Stopped", [r["body"] for r in self.records()])
+
+    def test_stop_while_a_stage_ends(self):
+        # A Stop between the end of the block and the stage's SUCCESS: FAILED, not RUNNING.
+        real = status_module.Status.stage_state
+        sent = []
+
+        def stage_state(st, sid):
+            if not sent:
+                sent.append(1)
+                os.kill(os.getpid(), signal.SIGTERM)
+            return real(st, sid)
+
+        with (
+            mock.patch.object(status_module.Status, "stage_state", stage_state),
+            self.assertRaises(ag.Stopped),
+        ):
+            with ag.stage("one"):
+                pass
+        self.assertTrue(sent)
+        st = self.stages()["one"]
+        self.assertEqual((st["state"], st.get("message")), ("FAILED", "stopped"))
+
+    def test_stopped_fails_stages_left_running(self):
+        # A Stop that escapes stage() blocks: the stages this process started and left
+        # RUNNING end FAILED when it exits.
+        ag.stage_start("one")
+        ag.stage_start("two")
+        ag.stage_end("two")
+        with self.assertRaises(ag.Stopped):
+            os.kill(os.getpid(), signal.SIGTERM)
+        stages_module.fail_on_stop()
+        st = self.stages()
+        self.assertEqual((st["one"]["state"], st["one"].get("message")), ("FAILED", "stopped"))
+        self.assertEqual(st["two"]["state"], "SUCCESS")
+
+    def test_no_stop_leaves_stages(self):
+        ag.stage_start("one")
+        stages_module.fail_on_stop()
+        self.assertEqual(self.stages()["one"]["state"], "RUNNING")
 
     def test_die(self):
         with self.assertRaises(SystemExit) as cm:

@@ -13,6 +13,7 @@ EXIT_STATUS = 143  # 128 + SIGTERM, as for a shell script that is stopped
 
 _held = threading.local()
 _pending = False
+_stopped = False  # Stopped has been raised
 
 
 class Stopped(SystemExit):
@@ -26,12 +27,29 @@ def _depth():
     return getattr(_held, "depth", 0)
 
 
+def _raise():
+    global _stopped
+    _stopped = True
+    raise Stopped()
+
+
 def _on_term(signum, frame):
     global _pending
     if _depth():
         _pending = True
         return
-    raise Stopped()
+    _raise()
+
+
+def stopped():
+    """Whether admingui has stopped the run (Stopped has been raised)."""
+    return _stopped
+
+
+def reset():
+    """Forgets a Stop: for tests."""
+    global _pending, _stopped
+    _pending = _stopped = False
 
 
 def install():
@@ -51,4 +69,4 @@ def held():
         _held.depth -= 1
     if _held.depth == 0 and _pending and threading.current_thread() is threading.main_thread():
         _pending = False
-        raise Stopped()
+        _raise()

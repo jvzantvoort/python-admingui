@@ -2,8 +2,13 @@
 
 import contextlib
 import logging
+import threading
 
 from . import status, stop, util
+
+# The stages this process started and has not ended, for fail_on_stop.
+_mine = set()
+_mine_lock = threading.Lock()
 
 
 def current_stage():
@@ -25,6 +30,8 @@ def stage_start(sid, name=None):
         s.pop("ended_at", None)
         s.pop("progress", None)
 
+    with _mine_lock:
+        _mine.add(sid)
     status.default().update(change)
 
 
@@ -44,6 +51,8 @@ def stage_end(sid, state="SUCCESS", message=None):
             s.pop("progress", None)
 
     status.default().update(change)
+    with _mine_lock:
+        _mine.discard(sid)
 
 
 def stage_skip(sid, message=None):
@@ -85,6 +94,9 @@ def stage(sid, name=None):
     try:
         stage_start(sid, name)  # a Stop during it is raised here, inside the try
         yield
+        # Inside the try too: a Stop that arrives here must still fail the stage.
+        if _running(sid):
+            stage_end(sid)
     except BaseException as e:
         if _running(sid):
             if isinstance(e, stop.Stopped):
@@ -95,5 +107,20 @@ def stage(sid, name=None):
             else:
                 stage_end(sid, "FAILED", f"{type(e).__name__}: {e}")
         raise
-    if _running(sid):
-        stage_end(sid)
+
+
+def fail_on_stop():
+    """After a Stop, ends the stages this process started and left RUNNING as FAILED.
+
+    setup() runs it when the process exits. It catches a Stop that arrives where no
+    stage() block can see it, such as between the end of a block and the code that
+    ends the stage, and stages started with stage_start.
+    """
+    if not stop.stopped():
+        return
+    with _mine_lock:
+        mine = sorted(_mine)
+    for sid in mine:
+        with contextlib.suppress(Exception):
+            if status.default().stage_state(sid) == "RUNNING":
+                stage_end(sid, "FAILED", "stopped")
